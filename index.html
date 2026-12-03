@@ -1,0 +1,891 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kantor Omset BSJ</title>
+<style>
+  :root { color-scheme: dark; --bg: #16141f; --panel: #1d1b28; --line: #2c293b; --text: #ece9f5; --muted: #9a93b3; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; display: flex; }
+  main { flex: 1; position: relative; overflow: hidden; min-height: 60vh; }
+  main canvas { display: block; }
+  #labels { position: absolute; inset: 0; pointer-events: none; }
+  #hint { position: absolute; left: 14px; bottom: 12px; color: #2d3b40; font-size: 12px; pointer-events: none; background: rgba(255,255,255,.7); padding: 3px 8px; border-radius: 6px; }
+  #tip { position: absolute; pointer-events: none; background: #fff; color: #1c1b26; padding: 6px 10px; border-radius: 8px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.25); display: none; max-width: 240px; }
+  #tip b { display: block; font-size: 13px; }
+  aside { width: 310px; background: var(--panel); padding: 18px; overflow: auto; border-left: 1px solid var(--line); }
+  h1 { font-size: 16px; margin: 0 0 2px; letter-spacing: .2px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 18px 0 6px; }
+  #status { color: var(--muted); font-size: 12px; margin: 0; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  li .state { display: inline-block; min-width: 86px; font-weight: 600; }
+  li .sub, .note { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .note { margin: 0 0 6px; }
+  #rooms li { display: flex; justify-content: space-between; padding: 4px 0; font-size: 13px; }
+  .empty { color: var(--muted); }
+  .bubble { background: #fff; color: #1c1b26; padding: 3px 9px; border-radius: 999px; font: 11px ui-monospace, Consolas, monospace;
+            white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 3px 10px rgba(0,0,0,.25); }
+  .bubble.waiting { background: #ff5b6e; color: #fff; font-weight: 700; }
+  .bubble:empty { display: none; }
+  .tag { background: rgba(20,18,30,.78); padding: 2px 8px; border-radius: 6px; font-size: 11px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+  .name { color: #fff; background: rgba(20,18,30,.55); padding: 1px 6px; border-radius: 4px; font: 600 10px system-ui, sans-serif; white-space: nowrap; }
+  #botStatus { color: var(--muted); font-size: 12px; margin: 0; }
+  .zone { color: #2d3b40; font: 600 11px system-ui, sans-serif; letter-spacing: 1.5px; text-transform: uppercase; background: rgba(255,255,255,.8); padding: 2px 8px; border-radius: 4px; }
+  @media (max-width: 800px) { body { flex-direction: column; } aside { width: auto; border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<main id="stage" role="img" aria-label="3D office campus where each Bot Omset employee walks to a desk while the bot handles their command, and otherwise relaxes between the lounge, game room, clinic, club, smoking room, garage and pool; the panel beside it lists the same information as text">
+  <div id="labels"></div>
+  <div id="tip"></div>
+  <div id="hint">Drag to rotate · right-drag to pan · scroll to zoom · hover a person</div>
+</main>
+<aside>
+  <h1>Kantor Omset BSJ</h1>
+  <p id="botStatus" aria-live="polite">Connecting to Bot Omset…</p>
+  <p id="status" class="note"></p>
+  <h2>At their desks</h2>
+  <ul id="list"></ul>
+  <h2>Staff around campus</h2>
+  <p id="staff" class="note"></p>
+  <ul id="rooms"></ul>
+</aside>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { STAFF, TOPIC, jobState, isBusy } from './bot.js';
+
+// ---------- palette ----------
+const STATE = {
+  typing:     { label: 'Typing',     color: '#3ddc84' },
+  reading:    { label: 'Reading',    color: '#4ea8ff' },
+  running:    { label: 'Running',    color: '#ffb347' },
+  delegating: { label: 'Delegating', color: '#b388ff' },
+  working:    { label: 'Working',    color: '#5fd3c4' },
+  thinking:   { label: 'Thinking',   color: '#c9c3df' },
+  talking:    { label: 'Talking',    color: '#ffffff' },
+  waiting:    { label: 'Waiting',    color: '#ff5b6e' },
+  idle:       { label: 'Idle',       color: '#8a849e' },
+};
+const DIV_SHIRT = {
+  engineering: [0x3d5a80, 0x4f7cac, 0x2e4057, 0x5b8fb9],
+  design: [0xe07a9b, 0xf2a65a, 0xc77dff, 0xf4978e],
+  testing: [0x5fae8b, 0x88c9a1, 0x3f8f6e],
+  default: [0x8e7dbe, 0xd4a373, 0x6c757d, 0xe9c46a, 0x2a9d8f, 0xe76f51],
+};
+const HAIR = [0x2b1d14, 0x5a3825, 0xc8963e, 0x161620, 0x8c2f1e, 0xd9d2c5, 0x4a3266];
+const SKIN = [0xf3cfa8, 0xdcab80, 0xb07a50, 0x7c5035];
+const PANTS = [0x2d3142, 0x1f2933, 0x4a4e69, 0xc2b8a3, 0x3d405b];
+const ACTIVITY = { chat: 'chatting', talk: 'talking', sip: 'getting coffee', arcade: 'playing arcade', pingpong: 'playing ping-pong', phone: 'on the phone',
+  desk: 'nurse on duty', rest: 'resting', sunbathe: 'sunbathing', swim: 'swimming', dance: 'dancing', dj: 'DJing', barsit: 'having a drink',
+  smoke: 'smoking', work: 'working at the desk', waitreply: 'waiting for your reply', underlift: 'working under the lift', wrench: 'changing a wheel', engine: 'tuning the engine', polish: 'polishing the paint', grind: 'grinding parts', tv: 'watching TV' };
+const ROOM_NAME = { studio: 'Studio', clinic: 'Clinic', game: 'Game room', lounge: 'Lounge', pool: 'Pool', club: 'Club', smoke: 'Smoking room', garage: 'Garage' };
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const hash = s => { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
+const PI = Math.PI, V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+// ---------- renderer, camera, light, post ----------
+const stage = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+stage.prepend(renderer.domElement);
+const labels = new CSS2DRenderer({ element: document.getElementById('labels') });
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xd9e4e6);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.45;
+const camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 400);
+const TARGET = V3(5, 0, -1);
+camera.position.set(TARGET.x + 50, 46, TARGET.z + 50);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.copy(TARGET);
+controls.enableDamping = true;
+controls.maxPolarAngle = PI * 0.44;
+controls.minZoom = 0.6; controls.maxZoom = 8;
+
+scene.add(new THREE.HemisphereLight(0xf2f6ff, 0x8a7a66, 1.0));
+const sun = new THREE.DirectionalLight(0xfff0d8, 2.6);
+sun.position.set(TARGET.x + 18, 34, TARGET.z + 14);
+sun.target.position.copy(TARGET);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 38, bottom: -38, near: 1, far: 110 });
+sun.shadow.camera.updateProjectionMatrix();
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+scene.add(sun, sun.target);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.6, 0.4, 2.2); // only strong emissives (neon, lamps, LEDs) glow, sunlit white walls stay crisp
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ---------- building blocks (geometry and materials are shared) ----------
+const geoCache = new Map(), matCache = new Map();
+const geo = (key, make) => geoCache.get(key) || geoCache.set(key, make()).get(key);
+function mat(color, o = {}) {
+  const key = color + JSON.stringify(o);
+  if (!matCache.has(key)) matCache.set(key, new THREE.MeshStandardMaterial({ color, roughness: 0.75, ...o }));
+  return matCache.get(key);
+}
+const M = m => typeof m === 'number' ? mat(m) : m;
+function mesh(g, m, x, y, z, parent, shadow = true) {
+  const o = new THREE.Mesh(g, M(m)); o.position.set(x, y, z); o.castShadow = shadow; o.receiveShadow = true; parent.add(o); return o;
+}
+const box = (w, h, d, m, x, y, z, p) => mesh(geo(`b${w},${h},${d}`, () => new THREE.BoxGeometry(w, h, d)), m, x, y, z, p, w * h * d > 0.004);
+function rbox(w, h, d, r, m, x, y, z, p) {
+  const rr = Math.min(r, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001);
+  return mesh(geo(`r${w},${h},${d},${rr}`, () => new RoundedBoxGeometry(w, h, d, 3, rr)), m, x, y, z, p, w * h * d > 0.004);
+}
+const cyl = (r1, r2, h, m, x, y, z, p, seg = 20) => mesh(geo(`c${r1},${r2},${h},${seg}`, () => new THREE.CylinderGeometry(r1, r2, h, seg)), m, x, y, z, p);
+const caps = (r, len, m, x, y, z, p) => mesh(geo(`k${r},${len}`, () => new THREE.CapsuleGeometry(r, len, 4, 12)), m, x, y, z, p);
+const ball = (r, m, x, y, z, p) => mesh(geo(`s${r}`, () => new THREE.SphereGeometry(r, 18, 12)), m, x, y, z, p, r > 0.08);
+function blob(r, m, x, y, z, p, sy = 1) { const o = mesh(geo(`i${r}`, () => new THREE.IcosahedronGeometry(r, 1)), typeof m === 'number' ? mat(m, { flatShading: true }) : m, x, y, z, p); o.scale.y = sy; return o; }
+function place(parent, x, z, rotY = 0, y = 0) { const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rotY; parent.add(g); g.updateMatrixWorld(true); return g; }
+const glow = (c, i = 6) => mat(c, { emissive: c, emissiveIntensity: i });
+function zoneLabel(text, x, z) { const el = document.createElement('div'); el.className = 'zone'; el.textContent = text; const o = new CSS2DObject(el); o.position.set(x, 0.05, z); scene.add(o); }
+function canvasTex(draw, size = 256) {
+  const c = document.createElement('canvas'); c.width = c.height = size; draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+function texMat(tex, rx, rz, o = {}) { const t = tex.clone(); t.needsUpdate = true; t.repeat.set(rx, rz); return new THREE.MeshStandardMaterial({ map: t, roughness: 0.8, ...o }); }
+const oakTex = canvasTex((g, s) => { for (let i = 0; i < 16; i++) { g.fillStyle = ['#d9bf9a', '#d2b690', '#ddc4a1', '#cfb28b'][i % 4]; g.fillRect(0, i * s / 16, s, s / 16 - 1); g.fillStyle = 'rgba(120,90,60,.15)'; g.fillRect(((i * 97) % s), i * s / 16, 2, s / 16); } });
+const tileTex = canvasTex((g, s) => { g.fillStyle = '#f4f6f7'; g.fillRect(0, 0, s, s); g.strokeStyle = '#dde3e6'; g.lineWidth = 3; for (let i = 0; i <= 4; i++) { g.beginPath(); g.moveTo(i * s / 4, 0); g.lineTo(i * s / 4, s); g.moveTo(0, i * s / 4); g.lineTo(s, i * s / 4); g.stroke(); } });
+const teakTex = canvasTex((g, s) => { for (let i = 0; i < 12; i++) { g.fillStyle = ['#a8754a', '#9c6b42', '#b07c50'][i % 3]; g.fillRect(i * s / 12, 0, s / 12 - 2, s); g.fillStyle = '#5c3d26'; g.fillRect(i * s / 12 + s / 12 - 2, 0, 2, s); } });
+const puffTex = canvasTex((g, s) => { const r = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2); r.addColorStop(0, 'rgba(255,255,255,.9)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, s, s); }, 64);
+
+const world = new THREE.Group(); scene.add(world);
+const spots = [];   // places where idle staff spend time
+const desks = [];   // where live sessions work
+let room = 'lounge';
+function spot(g, x, y, z, rotY, pose, anim, lift = 0, extra = {}) {
+  g.updateMatrixWorld(true);
+  const ry = g.getWorldQuaternion(new THREE.Quaternion()), e = new THREE.Euler().setFromQuaternion(ry, 'YXZ');
+  spots.push({ pos: g.localToWorld(V3(x, y, z)), rotY: e.y + rotY, pose, anim, lift, room, ...extra });
+}
+function rawSpot(x, y, z, rotY, pose, anim, extra = {}) { spots.push({ pos: V3(x, y, z), rotY, pose, anim, lift: 0, room, ...extra }); }
+
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xd6eef5, transparent: true, opacity: 0.2, roughness: 0.03, metalness: 0, depthWrite: false });
+const frameMat = mat(0x2b2f36, { roughness: 0.35, metalness: 0.7 });
+function glassWall(x0, z0, x1, z1, gaps = []) {
+  // axis-aligned glass partition; gaps are [from,to] spans along the wall for doorways
+  const alongX = z0 === z1, cuts = [alongX ? x0 : z0, ...gaps.flat(), alongX ? x1 : z1];
+  for (let i = 0; i < cuts.length; i += 2) {
+    const s = cuts[i], e = cuts[i + 1], len = e - s, mid = (s + e) / 2;
+    if (len <= 0) continue;
+    if (alongX) { box(len, 2.6, 0.05, glassMat, mid, 1.3, z0, world).castShadow = false; box(len, 0.06, 0.08, frameMat, mid, 2.6, z0, world); box(len, 0.06, 0.08, frameMat, mid, 0.03, z0, world); }
+    else { box(0.05, 2.6, len, glassMat, x0, 1.3, mid, world).castShadow = false; box(0.08, 0.06, len, frameMat, x0, 2.6, mid, world); box(0.08, 0.06, len, frameMat, x0, 0.03, mid, world); }
+  }
+}
+function floor(x0, z0, x1, z1, m, y = 0) { const f = box(x1 - x0, 0.1, z1 - z0, m, (x0 + x1) / 2, y - 0.05, (z0 + z1) / 2, world); f.castShadow = false; return f; }
+function plant(x, z, s = 1, parent = world) {
+  const g = place(parent, x, z);
+  cyl(0.28 * s, 0.22 * s, 0.55 * s, mat(0xf2efe9, { roughness: 0.4 }), 0, 0.27 * s, 0, g);
+  blob(0.42 * s, 0x4f9a5a, 0, 0.9 * s, 0, g, 1.3);
+  blob(0.3 * s, 0x6bb36f, 0.18 * s, 1.25 * s, 0.05 * s, g, 1.2);
+}
+function sofa(x, z, rotY, seats, color, anim = 'chat') {
+  const g = place(world, x, z, rotY), w = seats * 0.85 + 0.4, fabric = mat(color, { roughness: 1 });
+  rbox(w, 0.4, 0.95, 0.08, fabric, 0, 0.2, 0, g); rbox(w, 0.6, 0.25, 0.1, fabric, 0, 0.6, -0.38, g);
+  rbox(0.22, 0.6, 0.95, 0.08, fabric, -w / 2 + 0.11, 0.3, 0, g); rbox(0.22, 0.6, 0.95, 0.08, fabric, w / 2 - 0.11, 0.3, 0, g);
+  for (let i = 0; i < seats; i++) { const sx = -((seats - 1) * 0.85) / 2 + i * 0.85; rbox(0.8, 0.14, 0.72, 0.06, fabric, sx, 0.46, 0.05, g); spot(g, sx, 0.06, -0.1, 0, 'sit', anim); }
+}
+
+// ---------- the campus ----------
+// Building x -20..32, z -14..4 (garage reaches z 6). West: studio. Middle: clinic, game room, lounge. East: club, smoking room, garage. South: pool deck.
+box(160, 0.2, 160, 0xb5cfa6, 0, -0.42, 0, world).castShadow = false;
+box(52.4, 0.3, 18.4, 0xe9e6e1, 6, -0.17, -5, world).castShadow = false;
+box(18.4, 0.3, 2.2, 0xe9e6e1, 23, -0.17, 5, world).castShadow = false;
+floor(-20, -14, -2, 4, texMat(oakTex, 4, 4));
+floor(-2, -14, 6, -5, texMat(tileTex, 4, 4));
+floor(6, -14, 14, -5, mat(0x2a2f3d, { roughness: 0.95 }));
+floor(-2, -5, 14, 4, mat(0xebe6de, { roughness: 0.9 }));
+floor(14, -14, 26, -4, mat(0x121119, { roughness: 0.25, metalness: 0.2 }));
+floor(26, -14, 32, -4, mat(0x4a4f55, { roughness: 0.9 }));
+floor(14, -4, 32, 6, mat(0x8d9399, { roughness: 0.35, metalness: 0.1 }));
+const wallMat = mat(0xf5f2ed, { roughness: 0.95 });
+box(52.3, 3.2, 0.3, wallMat, 6, 1.6, -14.15, world);
+box(0.3, 3.2, 18.3, wallMat, -20.15, 1.6, -5, world);
+box(52.3, 0.12, 0.34, 0xd8d2c8, 6, 3.26, -14.15, world);
+const winMat = mat(0xbfe3f2, { emissive: 0x9fd4ec, emissiveIntensity: 0.35, roughness: 0.05, metalness: 0.2 });
+for (let x = -18; x < 13; x += 4) box(3, 1.3, 0.05, winMat, x + 1.5, 1.9, -13.98, world);
+for (let x = 27; x < 31; x += 4) box(3, 1.3, 0.05, winMat, x + 1.5, 1.9, -13.98, world);
+for (let z = -12; z < 3; z += 4) box(0.05, 1.3, 3, winMat, -19.98, 1.9, z + 1.5, world);
+glassWall(-2, -14, -2, 4, [[-3, -1]]);            // studio | rest
+glassWall(-2, -5, 14, -5, [[1, 3], [7, 9]]);       // clinic + game | lounge
+glassWall(6, -14, 6, -5);                          // clinic | game
+glassWall(14, -14, 14, 4, [[-1.5, 0.5]]);          // west | club + garage
+glassWall(14, -4, 32, -4, [[16, 18]]);             // club + smoking | garage
+glassWall(26, -14, 26, -4, [[-6.2, -4.6]]);        // club | smoking
+// deck + pool
+const teak = texMat(teakTex, 3, 1);
+floor(-20, 4, 14, 6, teak); floor(-20, 12, 14, 14.5, teak); floor(-20, 6, -4, 12, teak); floor(8, 6, 14, 12, teak);
+const poolTile = mat(0x9fd8e6, { roughness: 0.3 });
+box(12, 0.1, 6, poolTile, 2, -1.2, 9, world);
+box(12, 1.2, 0.1, poolTile, 2, -0.6, 6.05, world); box(12, 1.2, 0.1, poolTile, 2, -0.6, 11.95, world);
+box(0.1, 1.2, 6, poolTile, -3.95, -0.6, 9, world); box(0.1, 1.2, 6, poolTile, 7.95, -0.6, 9, world);
+for (const [w, d, x, z] of [[12.4, 0.2, 2, 5.9], [12.4, 0.2, 2, 12.1], [0.2, 6.4, -4.1, 9], [0.2, 6.4, 8.1, 9]]) box(w, 0.06, d, mat(0xf2efe9, { roughness: 0.4 }), x, 0.03, z, world);
+const waterGeo = new THREE.PlaneGeometry(11.9, 5.9, 48, 24); waterGeo.rotateX(-PI / 2);
+const water = new THREE.Mesh(waterGeo, new THREE.MeshPhysicalMaterial({ color: 0x2fb5d8, transparent: true, opacity: 0.78, roughness: 0.04, metalness: 0, clearcoat: 1 }));
+water.position.set(2, -0.18, 9); water.receiveShadow = true; world.add(water);
+const waterBase = waterGeo.attributes.position.array.slice();
+// driveway in front of the garage
+box(18, 0.04, 8, mat(0x3a3d42, { roughness: 0.95 }), 23, -0.02, 10, world).castShadow = false;
+for (let x = 15.5; x < 31; x += 3) box(0.08, 0.01, 3, 0xf2f2f2, x, 0.005, 11.5, world);
+
+// ---- studio: 4x4 desks
+room = 'studio';
+for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) {
+  const g = place(world, -16.5 + c * 4, -11.6 + r * 4.2);
+  rbox(1.7, 0.05, 0.85, 0.02, mat(0xe8d6bc, { roughness: 0.5 }), 0, 0.74, 0.75, g);
+  for (const sx of [-0.8, 0.8]) box(0.05, 0.72, 0.75, mat(0xf4f4f4, { roughness: 0.4 }), sx, 0.36, 0.75, g);
+  box(1.7, 0.4, 0.04, 0xf4f4f4, 0, 1.0, 1.2, g);
+  const screenMat = new THREE.MeshStandardMaterial({ color: 0x0c0d12, emissive: 0x000000, roughness: 0.2, metalness: 0.3 });
+  rbox(0.74, 0.44, 0.03, 0.01, mat(0x1a1c22, { roughness: 0.3, metalness: 0.5 }), 0, 1.12, 1.0, g); box(0.7, 0.4, 0.01, screenMat, 0, 1.12, 0.98, g);
+  box(0.05, 0.2, 0.05, mat(0x9aa0a6, { metalness: 0.8, roughness: 0.3 }), 0, 0.86, 1.02, g); box(0.25, 0.02, 0.15, mat(0x9aa0a6, { metalness: 0.8, roughness: 0.3 }), 0, 0.77, 1.02, g);
+  rbox(0.55, 0.02, 0.16, 0.008, 0xfafafa, 0, 0.78, 0.5, g);
+  if ((r + c) % 3 === 0) plant(0.65, 0.85, 0.35, g); else cyl(0.05, 0.045, 0.12, mat([0xffffff, 0xe76f51, 0x2a9d8f][(r * 4 + c) % 3], { roughness: 0.3 }), 0.65, 0.83, 0.6, g, 14);
+  rbox(0.6, 0.09, 0.55, 0.04, 0x2d2f36, 0, 0.46, -0.05, g);
+  rbox(0.56, 0.62, 0.08, 0.04, 0x2d2f36, 0, 0.82, -0.33, g);
+  cyl(0.04, 0.04, 0.38, mat(0x9aa0a6, { metalness: 0.8, roughness: 0.3 }), 0, 0.23, -0.05, g, 8); cyl(0.28, 0.28, 0.04, mat(0x9aa0a6, { metalness: 0.8, roughness: 0.3 }), 0, 0.04, -0.05, g, 5);
+  spot(g, 0, 0, 0, 0, 'sit', 'work', 0, { desk: true, approach: g.localToWorld(V3(0, 0, -0.9)) }); // approach from the aisle behind the chair
+  desks.push({ g, screenMat, actor: null, spot: spots[spots.length - 1] });
+  spots[spots.length - 1].deskRef = desks[desks.length - 1];
+}
+plant(-19.3, -13.3, 1.3); plant(-19.3, 3.3, 1.1); plant(-2.7, -13.3, 1.0);
+box(3.2, 1.8, 0.06, mat(0xffffff, { roughness: 0.2 }), -11, 1.6, -13.95, world);
+for (let i = 0; i < 5; i++) box(0.4 + (i % 3) * 0.3, 0.08, 0.02, [0x4ea8ff, 0xff5b6e, 0x3ddc84][i % 3], -12.2 + i * 0.6, 1.2 + (i % 2) * 0.6, -13.91, world);
+
+// ---- clinic
+room = 'clinic';
+{
+  for (const x of [-0.2, 3]) {
+    const g = place(world, x, -11.6);
+    rbox(1.0, 0.45, 2.0, 0.05, 0xffffff, 0, 0.42, 0, g); rbox(1.0, 0.12, 2.0, 0.05, 0x9fd0d8, 0, 0.7, 0, g);
+    rbox(0.7, 0.12, 0.4, 0.05, 0xffffff, 0, 0.8, -0.75, g);
+    for (const [sx, sz] of [[-0.45, -0.9], [0.45, -0.9], [-0.45, 0.9], [0.45, 0.9]]) box(0.05, 0.25, 0.05, 0x9aa0a6, sx, 0.12, sz, g);
+    cyl(0.03, 0.03, 1.7, mat(0x9aa0a6, { metalness: 0.8, roughness: 0.3 }), 0.7, 0.85, -0.8, g, 8); rbox(0.22, 0.3, 0.06, 0.03, mat(0xd6f0ff, { transparent: true, opacity: 0.8 }), 0.7, 1.6, -0.8, g);
+    spot(g, 0, 0.75, 0, 0, 'lie', 'rest', 0, { approach: g.localToWorld(V3(-0.9, 0, 0)) });
+  }
+  rbox(1.6, 2.0, 0.5, 0.04, 0xffffff, 4.6, 1.0, -13.65, world);
+  box(0.5, 0.14, 0.02, 0xe63946, 4.6, 1.5, -13.39, world); box(0.14, 0.5, 0.02, 0xe63946, 4.6, 1.5, -13.39, world);
+  const desk = place(world, 4.4, -8.2, -PI / 2);
+  rbox(1.4, 0.05, 0.7, 0.02, 0xffffff, 0, 0.74, 0.5, desk); box(1.4, 0.72, 0.05, 0xe9ecef, 0, 0.36, 0.84, desk);
+  rbox(0.6, 0.09, 0.55, 0.04, 0x8ecae6, 0, 0.46, 0, desk); rbox(0.58, 0.55, 0.08, 0.04, 0x8ecae6, 0, 0.78, -0.28, desk);
+  spot(desk, 0, 0, 0, 0, 'sit', 'desk', 0, { approach: desk.localToWorld(V3(0, 0, -0.8)) });
+  for (let i = 0; i < 3; i++) {
+    const g = place(world, -1.2 + i * 1.0, -5.9, PI);
+    rbox(0.7, 0.09, 0.6, 0.04, 0x8ecae6, 0, 0.44, 0, g); rbox(0.7, 0.55, 0.08, 0.04, 0x8ecae6, 0, 0.75, -0.3, g); cyl(0.04, 0.04, 0.4, 0x9aa0a6, 0, 0.2, 0, g, 8);
+    spot(g, 0, 0, 0, 0, 'sit', 'phone');
+  }
+  plant(5.4, -5.7, 0.8);
+}
+
+// ---- game room
+room = 'game';
+{
+  box(5, 0.07, 0.04, glow(0xff4fd8), 10, 2.5, -13.97, world); box(3.2, 0.07, 0.04, glow(0x4fe3ff), 10, 2.3, -13.97, world);
+  for (let i = 0; i < 3; i++) {
+    const g = place(world, 7.8 + i * 1.6, -13.3);
+    rbox(0.9, 1.8, 0.7, 0.05, mat([0x6a4c93, 0xe63946, 0x1d3557][i], { roughness: 0.4 }), 0, 0.9, 0, g);
+    box(0.7, 0.55, 0.04, glow([0x3ddc84, 0xffd166, 0x4ea8ff][i], 3.5), 0, 1.35, 0.36, g);
+    box(0.9, 0.12, 0.35, 0x111111, 0, 1.0, 0.45, g);
+    spot(g, 0, 0, 1.0, PI, 'stand', 'arcade');
+  }
+  const t = place(world, 10, -8.8);
+  rbox(2.7, 0.06, 1.5, 0.02, mat(0x1f6f50, { roughness: 0.6 }), 0, 0.76, 0, t); box(0.03, 0.15, 1.5, 0xffffff, 0, 0.85, 0, t);
+  box(2.7, 0.01, 0.03, 0xffffff, 0, 0.795, 0, t);
+  for (const [sx, sz] of [[-1.2, -0.6], [1.2, -0.6], [-1.2, 0.6], [1.2, 0.6]]) box(0.06, 0.74, 0.06, 0x222222, sx, 0.37, sz, t);
+  spot(t, -1.9, 0, 0, PI / 2, 'stand', 'pingpong'); spot(t, 1.9, 0, 0, -PI / 2, 'stand', 'pingpong');
+  ball(0.05, mat(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.3 }), 0, 1.0, 0, t).name = 'ball';
+  rbox(2.2, 1.25, 0.06, 0.02, mat(0x111111, { emissive: 0x3a86ff, emissiveIntensity: 0.7, roughness: 0.2 }), 12.9, 1.5, -5.15, world);
+  for (const [x, c] of [[12.3, 0xffb4a2], [13.5, 0xb5e48c]]) { blob(0.5, mat(c, { roughness: 1 }), x, 0.32, -6.4, world, 0.65); rawSpot(x, -0.12, -6.45, 0, 'sit', 'tv'); }
+}
+
+// ---- lounge
+room = 'lounge';
+{
+  box(7, 0.02, 4.4, mat(0xc9785a, { roughness: 1 }), 3.2, 0.01, -0.2, world).castShadow = false;
+  sofa(3.2, -3.4, 0, 3, 0xe9e1d3);
+  sofa(7.6, -0.2, -PI / 2, 2, 0x52796f);
+  sofa(-1.2, -0.2, PI / 2, 2, 0x52796f);
+  const ct = place(world, 3.2, -0.6);
+  cyl(0.9, 0.9, 0.06, mat(0x2b2f36, { roughness: 0.2, metalness: 0.3 }), 0, 0.42, 0, ct, 40); cyl(0.07, 0.07, 0.4, 0x2b2f36, 0, 0.2, 0, ct, 8);
+  rbox(0.3, 0.05, 0.22, 0.01, 0xe9c46a, 0.2, 0.47, 0, ct); cyl(0.06, 0.05, 0.12, mat(0xffffff, { roughness: 0.2 }), -0.3, 0.51, 0.1, ct, 14);
+  const bar = place(world, 11.5, -3.6);
+  rbox(4.2, 1.05, 0.7, 0.03, 0x2b2f36, 0, 0.52, 0, bar); rbox(4.3, 0.06, 0.8, 0.02, mat(0xf2efe9, { roughness: 0.15 }), 0, 1.07, 0, bar);
+  rbox(0.6, 0.6, 0.45, 0.05, mat(0xb0b5bb, { metalness: 0.8, roughness: 0.25 }), -1.2, 1.4, -0.05, bar); box(0.2, 0.08, 0.02, glow(0x3ddc84, 1.5), -1.2, 1.5, 0.18, bar);
+  for (let i = 0; i < 4; i++) cyl(0.05, 0.04, 0.12, mat([0xffffff, 0xe76f51][i % 2], { roughness: 0.2 }), 0.2 + i * 0.35, 1.16, 0.1, bar, 12);
+  for (let i = 0; i < 3; i++) spot(bar, -1.2 + i * 1.2, 0, 0.95, PI, 'stand', 'sip');
+  rawSpot(11.8, 0, -1.2, -PI * 0.75, 'stand', 'talk'); rawSpot(12.6, 0, -0.4, -PI * 0.75 + PI, 'stand', 'talk');
+  plant(13.3, 3.3, 1.2); plant(-1.4, 3.3, 0.9);
+  const lamp = place(world, 6.2, -3.6); cyl(0.2, 0.2, 0.04, 0x2b2f36, 0, 0.02, 0, lamp); cyl(0.02, 0.02, 1.7, 0x2b2f36, 0, 0.85, 0, lamp, 6);
+  cyl(0.18, 0.28, 0.32, glow(0xffe2a8, 4), 0, 1.75, 0, lamp);
+}
+
+// ---- club
+room = 'club';
+const danceTiles = [], clubLights = [];
+let discoBall;
+{
+  box(11.6, 2.8, 0.06, mat(0x1b1726, { roughness: 1 }), 20, 1.5, -13.96, world);              // acoustic back panel
+  box(11.6, 0.05, 0.05, glow(0xff2fa8), 20, 2.95, -13.9, world); box(0.05, 0.05, 9.6, glow(0x2fe6ff), 14.1, 2.6, -9, world);
+  for (let x = 0; x < 6; x++) for (let z = 0; z < 5; z++) {
+    const m = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0xff00ff, emissiveIntensity: 4, roughness: 0.3 });
+    const tile = box(0.96, 0.04, 0.96, m, 17.5 + x, 0.02, -11 + z, world); tile.castShadow = false;
+    danceTiles.push({ m, i: x * 5 + z });
+  }
+  const dj = place(world, 20, -12.6);
+  rbox(2.6, 1.05, 0.8, 0.05, mat(0x1d1d24, { roughness: 0.3, metalness: 0.4 }), 0, 0.52, 0, dj);
+  box(2.6, 0.06, 0.02, glow(0x2fe6ff), 0, 0.7, 0.41, dj); box(2.6, 0.06, 0.02, glow(0xff2fa8), 0, 0.45, 0.41, dj);
+  for (const sx of [-0.7, 0.7]) cyl(0.25, 0.25, 0.04, mat(0x333333, { metalness: 0.6, roughness: 0.3 }), sx, 1.07, 0, dj, 24);
+  rbox(0.5, 0.06, 0.3, 0.02, 0x222222, 0, 1.07, 0, dj);
+  spot(dj, 0, 0, -0.75, 0, 'stand', 'dj');
+  for (const sx of [-2.7, 2.7]) { rbox(0.8, 2.0, 0.7, 0.04, 0x15151a, sx, 1.0, -0.3, dj); for (const sy of [0.6, 1.4]) cyl(0.25, 0.25, 0.04, 0x333333, sx, sy, 0.06, dj, 20).rotation.x = PI / 2; }
+  discoBall = ball(0.4, mat(0xdddddd, { metalness: 1, roughness: 0.08, flatShading: true }), 20, 3.1, -8.5, world);
+  discoBall.geometry = new THREE.IcosahedronGeometry(0.4, 2);
+  cyl(0.01, 0.01, 0.5, 0x888888, 20, 3.55, -8.5, world, 4);
+  for (const [c, x, z] of [[0xff2fa8, 16, -6], [0x2fe6ff, 24, -6], [0xffd166, 20, -13]]) {
+    const l = new THREE.SpotLight(c, 40, 14, 0.42, 0.6, 1.5); l.position.set(x, 3.3, z);
+    l.target.position.set(20, 0, -8.5); scene.add(l, l.target); clubLights.push(l);
+  }
+  for (let i = 0; i < 6; i++) rawSpot(18 + (i % 3) * 2 + (i > 2 ? 0.8 : 0), 0, -10.2 + Math.floor(i / 3) * 2.4, i * 1.1, 'stand', 'dance');
+  // bar with stools
+  const bar = place(world, 15.2, -10.6, PI / 2);
+  rbox(4.6, 1.05, 0.7, 0.04, mat(0x2a1f3d, { roughness: 0.3 }), 0, 0.52, 0, bar); box(4.6, 0.04, 0.02, glow(0xb388ff), 0, 0.15, 0.36, bar);
+  rbox(4.7, 0.06, 0.85, 0.02, mat(0x0d0d10, { roughness: 0.05, metalness: 0.3 }), 0, 1.07, 0, bar);
+  rbox(4.6, 1.4, 0.3, 0.02, mat(0x1b1726, { roughness: 0.6 }), 0, 1.6, -0.95, bar); box(4.6, 0.04, 0.3, glow(0xffb347, 4), 0, 1.25, -0.95, bar);
+  for (let i = 0; i < 14; i++) cyl(0.05, 0.05, 0.3, mat([0x2d6a4f, 0x9d0208, 0xe9c46a, 0x8ecae6][i % 4], { transparent: true, opacity: 0.85, roughness: 0.05 }), -2.1 + i * 0.32, 1.42 + (i % 2) * 0.45, -0.9, bar, 10);
+  for (let i = 0; i < 3; i++) {
+    const sx = -1.4 + i * 1.4;
+    cyl(0.22, 0.22, 0.06, 0x111111, sx, 0.78, 1.0, bar, 18); cyl(0.04, 0.04, 0.75, mat(0x9aa0a6, { metalness: 0.9, roughness: 0.2 }), sx, 0.38, 1.0, bar, 8);
+    spot(bar, sx, 0.32, 0.95, PI, 'sit', 'barsit', 0, { approach: bar.localToWorld(V3(sx, 0, 1.7)) });
+  }
+  sofa(25.2, -11.5, -PI / 2, 2, 0x5a189a, 'barsit');
+  rbox(0.9, 0.45, 0.9, 0.05, mat(0x0d0d10, { roughness: 0.1 }), 24.1, 0.22, -11.5, world);
+}
+
+// ---- smoking room
+room = 'smoke';
+const smokers = [];
+{
+  const bench = place(world, 29, -13.3);
+  rbox(3.6, 0.1, 0.6, 0.03, mat(0x6b4f3a, { roughness: 0.6 }), 0, 0.45, 0, bench);
+  for (const sx of [-1.6, 1.6]) box(0.08, 0.42, 0.5, 0x2b2f36, sx, 0.21, 0, bench);
+  for (const sx of [-1.1, 0, 1.1]) spot(bench, sx, 0, 0.05, 0, 'sit', 'smoke');
+  const tray = place(world, 29.3, -8.5);
+  cyl(0.06, 0.06, 0.95, mat(0x9aa0a6, { metalness: 0.9, roughness: 0.25 }), 0, 0.48, 0, tray, 10); cyl(0.22, 0.18, 0.12, mat(0x9aa0a6, { metalness: 0.9, roughness: 0.25 }), 0, 1.0, 0, tray, 20);
+  spot(tray, 0, 0, -0.7, 0, 'stand', 'smoke'); spot(tray, 0.65, 0, 0.35, -PI * 0.65, 'stand', 'smoke');
+  for (const z of [-12.5, -8]) { rbox(1.0, 0.3, 1.0, 0.04, 0xcfd4d8, 31.6, 2.9, z, world); cyl(0.3, 0.3, 0.05, 0x333333, 31.6, 2.73, z, world, 16); } // extractor fans
+  plant(27, -4.7, 0.8);
+}
+
+// ---- garage
+room = 'garage';
+const sparks = { pts: null, data: [] };
+function luxuryCar(x, y, z, rotY, paint, hoodOpen) {
+  const g = place(world, x, z, rotY, y);
+  const paintMat = new THREE.MeshPhysicalMaterial({ color: paint, metalness: 0.7, roughness: 0.28, clearcoat: 1, clearcoatRoughness: 0.04 });
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0x0d1117, metalness: 0.3, roughness: 0.04, clearcoat: 1 });
+  const black = mat(0x111214, { roughness: 0.5 }), chrome = mat(0xe0e0e0, { metalness: 1, roughness: 0.12 });
+  rbox(4.6, 0.5, 1.96, 0.22, paintMat, 0, 0.55, 0, g);                         // body, front at +x
+  rbox(2.3, 0.34, 1.7, 0.18, paintMat, -0.25, 0.86, 0, g);                     // shoulders
+  rbox(1.9, 0.38, 1.5, 0.2, glass, -0.4, 1.12, 0, g);                         // canopy glass
+  rbox(1.1, 0.06, 1.3, 0.03, paintMat, -0.55, 1.32, 0, g);                     // roof
+  const hood = new THREE.Group(); hood.position.set(0.85, 0.82, 0); g.add(hood);
+  rbox(1.4, 0.06, 1.7, 0.03, paintMat, 0.7, 0, 0, hood);
+  if (hoodOpen) { hood.rotation.z = 1.05; rbox(1.0, 0.25, 1.1, 0.05, mat(0xb0151e, { metalness: 0.6, roughness: 0.3 }), 1.55, 0.7, 0, g); for (let i = 0; i < 4; i++) cyl(0.05, 0.05, 0.9, chrome, 1.3 + i * 0.18, 0.86, 0, g, 10).rotation.x = PI / 2; }
+  rbox(0.08, 0.32, 1.7, 0.03, black, 2.29, 0.45, 0, g);                       // grille
+  for (const sz of [-0.62, 0.62]) rbox(0.06, 0.07, 0.42, 0.02, glow(0xffffff, 8), 2.3, 0.66, sz, g);
+  box(0.04, 0.06, 1.6, glow(0xff1a2e, 8), -2.3, 0.7, 0, g);
+  box(0.35, 0.04, 1.9, paintMat, -2.15, 1.12, 0, g);                          // spoiler
+  for (const sz of [-0.6, 0.6]) box(0.06, 0.28, 0.06, black, -2.1, 0.96, sz, g);
+  for (const sz of [-0.35, 0.35]) cyl(0.06, 0.06, 0.2, chrome, -2.35, 0.38, sz, g, 12).rotation.z = PI / 2;
+  rbox(3.0, 0.1, 0.06, 0.02, black, 0, 0.3, 0.98, g); rbox(3.0, 0.1, 0.06, 0.02, black, 0, 0.3, -0.98, g);
+  for (const sx of [-1.45, 1.45]) for (const sz of [-0.9, 0.9]) {
+    const w = place(g, sx, sz, 0, 0.36);
+    cyl(0.36, 0.36, 0.28, black, 0, 0, 0, w, 28).rotation.x = PI / 2;
+    cyl(0.25, 0.25, 0.3, chrome, 0, 0, 0, w, 24).rotation.x = PI / 2;
+    for (let k = 0; k < 5; k++) { const s = box(0.04, 0.42, 0.04, mat(0x2b2b2b, { metalness: 0.9, roughness: 0.2 }), 0, 0, sz > 0 ? 0.16 : -0.16, w); s.rotation.z = k * PI / 5; }
+    box(0.12, 0.2, 0.04, glow(0xffd166, 0.6), 0.1, 0.05, sz > 0 ? 0.13 : -0.13, w);   // brake caliper
+  }
+  return g;
+}
+{
+  // two-post lift with an orange supercar in the air
+  for (const z of [0.4, 3.6]) { rbox(0.35, 3.0, 0.35, 0.03, mat(0x1f5aa6, { roughness: 0.4 }), 19.5, 1.5, z, world); box(1.6, 0.08, 0.12, 0x333333, 19.5, 1.68, z < 2 ? 0.95 : 3.05, world); }
+  box(0.3, 0.12, 3.6, 0x1f5aa6, 19.5, 3.0, 2, world);
+  luxuryCar(19.5, 1.45, 2, 0, 0xff6a00, false);
+  for (const [x, z, w, d] of [[19.5, -0.1, 5.4, 0.08], [19.5, 4.1, 5.4, 0.08], [16.8, 2, 0.08, 4.2], [22.2, 2, 0.08, 4.2]]) box(w, 0.01, d, 0xffc300, x, 0.005, z, world);
+  spot(world, 19.5, 0, 2.0, PI / 2, 'stand', 'underlift');
+  spot(world, 21.0, 0, 0.45, 0, 'crouch', 'wrench');
+  // deep blue car on the floor, hood open for tuning
+  luxuryCar(27, 0, 2.4, 0, 0x0b3d91, true);
+  spot(world, 30.0, 0, 2.4, -PI / 2, 'stand', 'engine');
+  spot(world, 26.4, 0, 0.75, 0, 'stand', 'polish');
+  // workbench, tool chests, tyre rack
+  const wb = place(world, 27, -3.4);
+  rbox(3.0, 0.08, 0.8, 0.02, mat(0x6b4f3a, { roughness: 0.6 }), 0, 0.9, 0, wb); for (const sx of [-1.4, 1.4]) box(0.08, 0.88, 0.7, 0x2b2f36, sx, 0.44, 0, wb);
+  rbox(0.3, 0.25, 0.2, 0.03, 0x1f5aa6, -0.8, 1.06, 0, wb); cyl(0.12, 0.12, 0.08, mat(0x9aa0a6, { metalness: 0.9, roughness: 0.3 }), 0.6, 0.98, 0, wb, 16);
+  spot(wb, 0.4, 0, 0.85, PI, 'stand', 'grind', 0, { sparks: wb.localToWorld(V3(0.4, 1.0, 0.25)) });
+  for (const x of [22, 23.1]) { rbox(1.0, 1.1, 0.55, 0.03, mat(0xc1121f, { roughness: 0.35, metalness: 0.3 }), x, 0.55, -3.5, world); for (let i = 0; i < 4; i++) box(0.9, 0.02, 0.02, 0xdddddd, x, 0.25 + i * 0.25, -3.22, world); }
+  for (let i = 0; i < 4; i++) cyl(0.36, 0.36, 0.26, mat(0x111214, { roughness: 0.6 }), 31.4, 0.4 + i * 0.3, -2.4 + (i % 2) * 0.1, world, 24).rotation.z = PI / 2;
+  // roller door frame onto the driveway
+  for (const x of [14.3, 31.7]) box(0.3, 3.2, 0.3, 0x2b2f36, x, 1.6, 6, world);
+  box(17.7, 0.6, 0.3, 0x2b2f36, 23, 3.0, 6, world);
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(90 * 3), 3));
+  sparks.pts = new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xffb347, size: 0.07, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+  sparks.pts.material.color.multiplyScalar(12); // HDR bright so bloom catches it
+  world.add(sparks.pts);
+  for (let i = 0; i < 90; i++) sparks.data.push({ p: V3(0, -9, 0), v: V3(), life: 0 });
+}
+
+// ---- pool deck + garden
+room = 'pool';
+{
+  for (let i = 0; i < 4; i++) {
+    const g = place(world, -2.2 + i * 2.8, 13.2, PI);
+    rbox(0.7, 0.08, 1.9, 0.03, mat(0xffffff, { roughness: 0.4 }), 0, 0.32, 0, g); rbox(0.7, 0.06, 0.6, 0.02, 0xffffff, 0, 0.5, -0.8, g).rotation.x = -0.5;
+    for (const sz of [-0.8, 0.8]) for (const sx of [-0.3, 0.3]) box(0.04, 0.3, 0.04, 0xcccccc, sx, 0.15, sz, g);
+    rbox(0.62, 0.05, 1.6, 0.02, mat([0x8ecae6, 0xffb703, 0x8ecae6, 0xfb8500][i], { roughness: 1 }), 0, 0.38, 0.1, g);
+    spot(g, 0, 0.42, 0, 0, 'lie', 'sunbathe', 0, { approach: g.localToWorld(V3(0.75, 0, 0)) });
+    if (i % 2 === 0) {
+      const u = place(world, -0.8 + i * 2.8, 13.4);
+      cyl(0.03, 0.03, 2.4, 0xeeeeee, 0, 1.2, 0, u, 8);
+      mesh(geo('umb', () => new THREE.ConeGeometry(1.5, 0.5, 10)), mat(i ? 0xe76f51 : 0xf4f1de, { roughness: 1 }), 0, 2.4, 0, u);
+    }
+  }
+  const tbl = place(world, -12, 9);
+  cyl(0.9, 0.9, 0.06, mat(0xf2efe9, { roughness: 0.3 }), 0, 0.74, 0, tbl, 40); cyl(0.08, 0.2, 0.72, 0x2b2f36, 0, 0.36, 0, tbl, 12);
+  cyl(0.03, 0.03, 2.5, 0xeeeeee, 0, 1.25, 0, tbl, 8);
+  mesh(geo('umb2', () => new THREE.ConeGeometry(1.8, 0.5, 12)), mat(0x2a9d8f, { roughness: 1 }), 0, 2.5, 0, tbl);
+  for (let i = 0; i < 4; i++) {
+    const a = i * PI / 2 + PI / 4, cg = place(tbl, Math.sin(a) * 1.35, Math.cos(a) * 1.35, a + PI);
+    rbox(0.5, 0.06, 0.5, 0.02, 0x2b2f36, 0, 0.45, 0, cg); rbox(0.5, 0.5, 0.05, 0.02, 0x2b2f36, 0, 0.72, -0.25, cg);
+    for (const sx of [-0.2, 0.2]) for (const sz of [-0.2, 0.2]) box(0.03, 0.45, 0.03, 0x2b2f36, sx, 0.22, sz, cg);
+    spot(cg, 0, 0, 0, 0, 'sit', 'chat', 0, { approach: cg.localToWorld(V3(0, 0, -0.8)) });
+  }
+  for (let i = 0; i < 4; i++) rawSpot(2, -1.38, 9, 0, 'stand', 'swim', { phase: i * PI / 2, approach: V3(2 + (i % 2 ? 3 : -3), 0, 6.2) });
+  for (const [x, z, s] of [[-24, 16, 1.3], [-17, 17, 1], [18, 17, 1.2], [36, 6, 1], [36, -8, 1.4], [-25, 5, 1.1], [-25, -10, 1.3], [6, 18, 1], [-6, 18, 1.2], [30, 17, 1.1]]) {
+    const g = place(world, x, z);
+    cyl(0.18 * s, 0.25 * s, 2 * s, 0x7a5636, 0, s, 0, g, 8);
+    blob(1.3 * s, 0x5a9a4e, 0, 2.6 * s, 0, g, 1.1); blob(0.9 * s, 0x6fb35f, 0.5 * s, 3.3 * s, 0.3 * s, g);
+  }
+  for (const [x, z] of [[-19, 5], [13, 5], [13, 13.6], [-19, 13.6]]) plant(x, z, 1.1);
+}
+zoneLabel('Studio', -11, 3.6); zoneLabel('Clinic', 2, -5.6); zoneLabel('Game room', 10, -5.6); zoneLabel('Lounge', 3, 3.6); zoneLabel('Pool', 2, 12.6);
+zoneLabel('Club', 20, -4.6); zoneLabel('Smoking', 29, -4.6); zoneLabel('Garage', 23, 5.4);
+
+// ---------- walkway graph: people walk node to node through the doorways ----------
+const NODES = {
+  CD: [2, -5, 'door'], C1: [2, -7, 'clinic'], C2: [1.4, -9.6, 'clinic'],
+  LC: [0.8, -4.3, 'lounge'], LW: [0.3, 2.9, 'lounge'], LE: [9.3, 2.9, 'lounge'], LX: [12, 2.9, 'lounge'], LM: [3, -2.2, 'lounge'], LN: [8.8, -2.0, 'lounge'], LG: [8, -4.3, 'lounge'],
+  GD: [8, -5, 'door'], G1: [8, -6.4, 'game'], G2: [7.6, -11.3, 'game'], G3: [12.3, -7.2, 'game'],
+  RD: [14, -0.5, 'door'], GA1: [15.6, -0.5, 'garage'], GA2: [17, -2.6, 'garage'], GA3: [23.5, -0.8, 'garage'], GA4: [30, -0.8, 'garage'],
+  BD: [17, -4, 'door'], CL1: [17, -5.3, 'club'], CL2: [20, -6.0, 'club'], CL3: [17.2, -10.5, 'club'], CL4: [24.6, -5.4, 'club'],
+  SD: [26, -5.4, 'door'], SM1: [27.4, -5.4, 'smoke'], SM2: [28.4, -10.5, 'smoke'],
+  DS: [-2, -2, 'door'], ST: [-2.8, -2, 'studio'], SR0: [-2.8, -12.5, 'studio'], SR1: [-2.8, -8.3, 'studio'], SR2: [-2.8, -4.1, 'studio'], SR3: [-2.8, 0.1, 'studio'],
+  P1: [3, 5, 'pool'], P2: [-6, 5, 'pool'], P3: [-9.5, 6.5, 'pool'], P4: [10.5, 5.5, 'pool'], P5: [10.5, 12.6, 'pool'], P6: [-5, 12.8, 'pool'],
+};
+const EDGES = 'CD-LC CD-C1 C1-C2 LC-LW LW-LM LM-LN LW-LE LE-LX LE-LN LN-LG LG-GD GD-G1 G1-G2 G1-G3 LX-RD RD-GA1 GA1-GA2 GA1-GA3 GA3-GA4 GA2-BD BD-CL1 CL1-CL2 CL1-CL3 CL2-CL4 CL4-SD SD-SM1 SM1-SM2 LW-P1 LE-P1 P1-P2 P2-P3 P2-P6 P1-P4 P4-P5 DS-LM DS-ST ST-SR2 SR2-SR1 SR1-SR0 ST-SR3'.split(' ');
+const adj = {};
+for (const e of EDGES) { const [a, b] = e.split('-'); (adj[a] ||= []).push(b); (adj[b] ||= []).push(a); }
+const nearestNode = pos => Object.keys(NODES).sort((a, b) => nodePos(a).distanceTo(pos) - nodePos(b).distanceTo(pos))[0];
+const nodePos = id => V3(NODES[id][0], 0, NODES[id][1]);
+function route(from, to) {
+  const prev = { [from]: null }, q = [from];
+  while (q.length) { const n = q.shift(); if (n === to) break; for (const m of adj[n] || []) if (!(m in prev)) { prev[m] = n; q.push(m); } }
+  const path = []; for (let n = to; n; n = prev[n]) path.unshift(n);
+  return path[0] === from ? path : [from, to];
+}
+for (const s of spots) {
+  // sitters and sleepers approach from the front so they do not walk through the furniture
+  s.approach ||= ['sit', 'lie'].includes(s.pose) ? V3(s.pos.x + Math.sin(s.rotY) * 0.75, 0, s.pos.z + Math.cos(s.rotY) * 0.75) : V3(s.pos.x, 0, s.pos.z);
+  if (s.desk) { s.node = ['SR0', 'SR1', 'SR2', 'SR3'].sort((a, b) => Math.abs(NODES[a][1] - s.approach.z) - Math.abs(NODES[b][1] - s.approach.z))[0]; continue; }
+  s.node = Object.keys(NODES).filter(k => NODES[k][2] === s.room).sort((a, b) => nodePos(a).distanceTo(s.approach) - nodePos(b).distanceTo(s.approach))[0];
+}
+
+// ---------- people ----------
+const hitboxes = [];
+const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+function makePerson(seed, palette, gender) {
+  const h = hash(seed), r = n => (h >> n) & 15;
+  const shirtM = mat(palette[h % palette.length], { roughness: 0.9 }), skinM = mat(SKIN[r(3) % SKIN.length], { roughness: 0.55 });
+  const hairM = mat(HAIR[r(6) % HAIR.length], { roughness: 0.7 }), pantsM = mat(PANTS[r(9) % PANTS.length], { roughness: 0.85 });
+  const shoeM = mat([0xf5f5f5, 0x1c1c1c, 0x7a4a2a][r(12) % 3], { roughness: 0.5 });
+  const g = new THREE.Group(), body = new THREE.Group(); g.add(body);
+  const legs = [-1, 1].map(s => {
+    const hip = new THREE.Group(); hip.position.set(s * 0.1, 0.88, 0); body.add(hip);
+    caps(0.095, 0.3, pantsM, 0, -0.22, 0, hip);
+    const knee = new THREE.Group(); knee.position.y = -0.44; hip.add(knee);
+    caps(0.08, 0.3, pantsM, 0, -0.2, 0, knee);
+    rbox(0.16, 0.1, 0.3, 0.04, shoeM, 0, -0.41, 0.05, knee);
+    return { hip, knee };
+  });
+  rbox(0.36, 0.2, 0.24, 0.08, pantsM, 0, 0.92, 0, body);
+  rbox(0.46, 0.56, 0.27, 0.11, shirtM, 0, 1.24, 0, body);
+  cyl(0.06, 0.07, 0.1, skinM, 0, 1.56, 0, body, 10);
+  const head = new THREE.Group(); head.position.y = 1.76; body.add(head);
+  rbox(0.32, 0.36, 0.34, 0.13, skinM, 0, 0, 0, head);
+  rbox(0.35, 0.12, 0.36, 0.06, hairM, 0, 0.15, -0.01, head);
+  const style = gender === 'f' ? 1 + r(14) % 2 : gender === 'm' ? [0, 3][r(14) % 2] : r(14) % 4; // f: long hair or bun, m: short or beard
+  if (style === 1) rbox(0.35, 0.36, 0.1, 0.05, hairM, 0, -0.02, -0.15, head);
+  if (style === 2) ball(0.09, hairM, 0, 0.24, -0.1, head);
+  if (style === 3) rbox(0.3, 0.1, 0.06, 0.03, hairM, 0, -0.13, 0.15, head);      // beard
+  for (const sx of [-0.07, 0.07]) ball(0.025, 0x1c1b26, sx, 0.02, 0.17, head);
+  box(0.04, 0.06, 0.04, skinM, 0, -0.03, 0.18, head);
+  const arms = [-1, 1].map(s => {
+    const sh = new THREE.Group(); sh.position.set(s * 0.29, 1.45, 0); body.add(sh);
+    caps(0.068, 0.22, shirtM, 0, -0.16, 0, sh);
+    const el = new THREE.Group(); el.position.y = -0.32; sh.add(el);
+    caps(0.056, 0.2, skinM, 0, -0.14, 0, el);
+    const hand = ball(0.06, skinM, 0, -0.3, 0, el);
+    return { sh, el, hand };
+  });
+  const hit = new THREE.Mesh(geo('hit', () => new THREE.BoxGeometry(0.8, 2.0, 0.8)), hitMat); hit.position.y = 1.0; body.add(hit);
+  hitboxes.push(hit);
+  return { g, body, head, legs, arms, hit, phase: (h % 1000) / 100 };
+}
+function setPose(p, pose, lift = 0) {
+  p.body.position.set(0, lift, 0); p.body.rotation.set(0, 0, 0); p.head.rotation.set(0, 0, 0);
+  for (const l of p.legs) { l.hip.rotation.set(0, 0, 0); l.knee.rotation.set(0, 0, 0); }
+  for (const a of p.arms) { a.sh.rotation.set(0, 0, 0); a.el.rotation.set(0, 0, 0); }
+  if (pose === 'sit') { for (const l of p.legs) { l.hip.rotation.x = -PI / 2; l.knee.rotation.x = PI / 2; } p.body.position.y = lift - 0.4; }
+  if (pose === 'crouch') { for (const l of p.legs) { l.hip.rotation.x = -2.0; l.knee.rotation.x = 2.4; } p.body.position.y = lift - 0.63; }
+  if (pose === 'lie') { p.body.rotation.x = -PI / 2; p.body.position.set(0, lift + 0.14, 0.97); }
+}
+const arm = (a, sh, el, z = 0) => { a.sh.rotation.x = sh; a.el.rotation.x = el; a.sh.rotation.z = z; };
+
+// ---------- Bot Omset staff: relax around campus, walk to a desk while the bot handles their task ----------
+const npcs = [];
+const jobs = new Map();
+const tipFor = (p, what) => ({ title: p.name, sub: `${p.job} · ${what}` });
+{
+  const free = spots.filter(s => !s.desk).sort((a, b) => hash(a.anim + a.pos.x) - hash(b.anim + b.pos.x));
+  STAFF.forEach(([key, name, gender, job], i) => {
+    const p = makePerson(name, DIV_SHIRT.default, gender);
+    const el = document.createElement('div'); el.className = 'name'; el.textContent = name;
+    const tag = new CSS2DObject(el); tag.position.set(0, 2.25, 0); p.body.add(tag);
+    Object.assign(p, { key, name, job, walking: false, path: [], timer: 4 + Math.random() * 40 });
+    world.add(p.g); npcs.push(p);
+    arrive(p, free[i]);
+  });
+  document.getElementById('staff').textContent = `${STAFF.length} employees, one per bot task. Whoever the bot is working for walks to a desk; hover anyone to see their job.`;
+}
+function arrive(p, s) {
+  p.spot = s; s.taken = p; p.walking = false; p.arrivedAt = performance.now();
+  p.g.position.copy(s.pos); p.g.rotation.y = s.rotY;
+  setPose(p, s.pose, s.lift);
+  p.hit.userData = tipFor(p, s.desk ? ACTIVITY.work : `${ACTIVITY[s.anim] || s.anim} in the ${ROOM_NAME[s.room].toLowerCase()}`);
+  p.timer = 45 + Math.random() * 120; // long stays so only a handful of people are on the move at once
+}
+/** Sends p walking to spot `to`, from wherever they are, even mid-walk. */
+function goTo(p, to) {
+  let fromNode;
+  if (p.walking) { p.dest.taken = null; fromNode = nearestNode(p.g.position); }
+  else {
+    p.spot.taken = null;
+    if (p.spot.deskRef) p.spot.deskRef.screenMat.emissive.set(0x000000);
+    setPose(p, 'stand'); p.g.position.copy(p.spot.approach); fromNode = p.spot.node;
+  }
+  to.taken = p; p.dest = to; p.walking = true;
+  p.path = [...route(fromNode, to.node).map(nodePos), to.approach.clone()];
+  p.hit.userData = tipFor(p, to.desk ? 'hurrying to the desk' : `walking to the ${ROOM_NAME[to.room].toLowerCase()}`);
+}
+function leave(p) {
+  const options = spots.filter(s => !s.taken && !s.desk && s.room !== p.spot.room);
+  if (!options.length) { p.timer = 10; return; }
+  goTo(p, options[Math.floor(Math.random() * options.length)]);
+}
+const MIN_WORK_MS = 4000; // even an instant command shows its employee working for a moment
+function updateJob(p, now) {
+  const busy = isBusy(jobs.get(p.key), Date.now());
+  const atDesk = !p.walking && p.spot.desk, toDesk = p.walking && p.dest.desk;
+  if (busy && !atDesk && !toDesk) {
+    const door = nodePos('ST'), d = desks.filter(d => !d.actor && !d.spot.taken).sort((a, b) => a.spot.approach.distanceTo(door) - b.spot.approach.distanceTo(door))[0]; // nearest the studio door: work starts sooner
+    if (d) goTo(p, d.spot);
+  }
+  if (!busy && atDesk && now - p.arrivedAt > MIN_WORK_MS) leave(p);
+}
+function walk(p, dt, t) {
+  const goal = p.path[0], pos = p.g.position;
+  const dx = goal.x - pos.x, dz = goal.z - pos.z, d = Math.hypot(dx, dz), step = (p.dest.desk ? 6 : 1.5) * dt; // staff run to the desk so work starts within a few seconds
+  if (d <= step) { pos.set(goal.x, 0, goal.z); p.path.shift(); if (!p.path.length) arrive(p, p.dest); return; }
+  pos.x += dx / d * step; pos.z += dz / d * step; pos.y = 0;
+  const want = Math.atan2(dx, dz), diff = ((want - p.g.rotation.y + PI) % (2 * PI) + 2 * PI) % (2 * PI) - PI;
+  p.g.rotation.y += diff * Math.min(1, dt * 10);
+  const s = Math.sin(t * (p.dest.desk ? 15 : 7) + p.phase);
+  p.legs[0].hip.rotation.x = s * 0.5; p.legs[1].hip.rotation.x = -s * 0.5;
+  p.legs[0].knee.rotation.x = Math.max(0, -s) * 0.7; p.legs[1].knee.rotation.x = Math.max(0, s) * 0.7;
+  arm(p.arms[0], -s * 0.4, -0.25); arm(p.arms[1], s * 0.4, -0.25);
+  p.body.position.y = Math.abs(Math.cos(t * 7 + p.phase)) * 0.035;
+}
+
+// ---------- live sessions at desks ----------
+const actors = new Map();
+let workers = [];
+function makeActor(w) {
+  const p = makePerson(w.id, DIV_SHIRT.engineering);
+  setPose(p, 'sit');
+  const gemMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1.5, flatShading: true });
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.15), gemMat); gem.scale.y = 1.6; gem.position.y = 2.0; p.g.add(gem);
+  const bubbleEl = document.createElement('div'); bubbleEl.className = 'bubble';
+  const bubble = new CSS2DObject(bubbleEl); bubble.position.set(0, 2.4, 0); p.g.add(bubble);
+  const tagEl = document.createElement('div'); tagEl.className = 'tag';
+  const tag = new CSS2DObject(tagEl); tag.position.set(0, 0.1, 1.55); p.g.add(tag);
+  p.g.scale.setScalar(0.01);
+  world.add(p.g);
+  return Object.assign(p, { gem, gemMat, bubbleEl, tagEl, w, desk: null });
+}
+function applyState(a) {
+  const w = a.w, st = STATE[w.state] || STATE.working, color = new THREE.Color(st.color);
+  a.gemMat.color.copy(color); a.gemMat.emissive.copy(color);
+  if (a.desk) { a.desk.screenMat.emissive.copy(w.state === 'idle' ? new THREE.Color(0x000000) : color); a.desk.screenMat.emissiveIntensity = ['thinking', 'talking'].includes(w.state) ? 0.3 : 1; }
+  a.tagEl.textContent = (w.parent ? '↳ ' : '') + w.name;
+  a.tagEl.style.color = st.color;
+  a.bubbleEl.className = 'bubble' + (w.state === 'waiting' ? ' waiting' : '');
+  a.bubbleEl.textContent = w.state === 'idle' ? 'z z z' : w.state === 'waiting' ? '! ' + (w.tool || 'waiting') + (w.text ? ' ' + w.text : '')
+    : w.state === 'thinking' ? '…' : [w.tool, w.text].filter(Boolean).join(' ');
+  a.hit.userData = { title: w.name, sub: [w.parent ? w.role : w.project, st.label, w.tool, w.text].filter(Boolean).join(' · ') };
+}
+function sync() {
+  const mains = workers.filter(w => !w.parent);
+  const ordered = mains.flatMap(m => [m, ...workers.filter(w => w.parent === m.id)]);
+  ordered.push(...workers.filter(w => w.parent && !mains.some(m => m.id === w.parent)));
+  const seen = new Set();
+  // shortcut: only 16 desks; extra sessions are listed in the panel but not seated, add desk rows if you run more
+  ordered.slice(0, desks.length).forEach(w => {
+    let a = actors.get(w.id);
+    if (!a) actors.set(w.id, a = makeActor(w));
+    a.w = w; seen.add(w.id);
+  });
+  for (const [id, a] of actors) if (!seen.has(id)) {
+    world.remove(a.g); a.bubbleEl.remove(); a.tagEl.remove(); // CSS2D elements stay in the DOM unless removed by hand
+    hitboxes.splice(hitboxes.indexOf(a.hit), 1);
+    if (a.desk) { a.desk.screenMat.emissive.set(0x000000); a.desk.actor = null; }
+    actors.delete(id);
+  }
+  for (const a of actors.values()) if (!a.desk) {
+    const d = desks.find(d => !d.actor && !d.spot.taken); if (!d) continue; // shortcut: no free desk means the session is only listed in the panel
+    d.actor = a; a.desk = d;
+    a.g.position.copy(d.g.position); a.g.rotation.y = d.g.rotation.y;
+  }
+  for (const a of actors.values()) applyState(a);
+}
+
+// ---------- particles: cigarette smoke and grinder sparks ----------
+const puffs = [];
+for (let i = 0; i < 50; i++) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: puffTex, color: 0xdddddd, transparent: true, opacity: 0, depthWrite: false }));
+  sp.scale.setScalar(0.2); world.add(sp); puffs.push({ sp, life: 0 });
+}
+let puffClock = 0;
+const handPos = new THREE.Vector3();
+function emitPuff(p) {
+  const f = puffs.find(f => f.life <= 0); if (!f) return;
+  p.arms[1].hand.getWorldPosition(handPos);
+  f.sp.position.copy(handPos); f.life = 1; f.drift = V3((Math.random() - 0.5) * 0.15, 0.35, (Math.random() - 0.5) * 0.15);
+}
+
+// ---------- animation ----------
+const clock = new THREE.Clock();
+const pingBall = world.getObjectByName('ball');
+function animateNpc(p, t, dt) {
+  const s = p.spot, ph = t + p.phase, [L, R] = p.arms;
+  switch (s.anim) {
+    case 'chat': p.head.rotation.y = Math.sin(ph * 0.7) * 0.5; arm(L, -0.4, -0.5); arm(R, -0.4 - Math.max(0, Math.sin(ph * 1.3)) * 0.5, -0.9); break;
+    case 'talk': p.head.rotation.y = Math.sin(ph * 0.9) * 0.3; arm(R, -0.4 + Math.sin(ph * 2.5) * 0.3, -1.0 + Math.sin(ph * 3) * 0.3); arm(L, 0, -0.2, Math.sin(ph * 1.7) * 0.15); break;
+    case 'sip': case 'barsit': { const drink = Math.sin(ph * 0.5) > 0.6; arm(R, drink ? -0.9 : -0.2, drink ? -1.9 : -1.3); p.head.rotation.x = drink ? -0.2 : 0; if (s.anim === 'barsit') arm(L, -0.4, -0.6); break; }
+    case 'arcade': arm(L, -0.9 + Math.sin(ph * 14) * 0.06, -0.7); arm(R, -0.9 + Math.cos(ph * 17) * 0.08, -0.7); p.body.position.x = Math.sin(ph * 3) * 0.03; break;
+    case 'pingpong': arm(R, -0.6 + Math.sin(t * 4 + (s.rotY > 0 ? 0 : PI)) * 0.7, -0.8); p.body.position.x = Math.sin(t * 2 + s.rotY) * 0.15; break;
+    case 'phone': case 'tv': arm(L, -0.5, -1.6); arm(R, s.anim === 'tv' ? -0.3 : -0.5, s.anim === 'tv' ? -0.6 : -1.6); p.head.rotation.x = s.anim === 'tv' ? -0.1 : 0.35 + Math.sin(ph) * 0.05; break;
+    case 'work': {
+      const waiting = jobs.get(p.key)?.s === 'wait';
+      if (waiting) { arm(L, -0.7, -1.9); arm(R, -0.7, -1.9); p.head.rotation.y = 0.5 + Math.sin(ph * 0.8) * 0.2; }
+      else { arm(L, -0.5, -0.9 + Math.sin(ph * 22) * 0.12); arm(R, -0.5, -0.9 + Math.sin(ph * 22 + PI) * 0.12); p.head.rotation.y = 0; }
+      s.deskRef.screenMat.emissive.set(waiting ? 0xffb347 : 0x3ddc84); s.deskRef.screenMat.emissiveIntensity = waiting ? 0.6 + Math.sin(ph * 4) * 0.3 : 1;
+      p.hit.userData = tipFor(p, waiting ? ACTIVITY.waitreply : ACTIVITY.work);
+      break;
+    }
+    case 'desk': arm(L, -0.5, -0.9 + Math.sin(ph * 10) * 0.08); arm(R, -0.5, -0.9 + Math.cos(ph * 11) * 0.08); break;
+    case 'rest': p.body.position.y = s.lift + 0.14 + Math.sin(ph * 1.2) * 0.01; break;
+    case 'sunbathe': arm(L, -2.9, -2.0); arm(R, -2.9, -2.0); p.body.position.y = s.lift + 0.14 + Math.sin(ph * 1.2) * 0.01; break;
+    case 'swim': {
+      const a = t * 0.3 + (s.phase || 0);
+      p.g.position.set(2 + Math.cos(a) * 4.2, -1.38 + Math.sin(ph * 3) * 0.04, 9 + Math.sin(a) * 1.7);
+      p.g.rotation.y = -a;
+      arm(L, -1.6 + Math.sin(ph * 3) * 0.6, -0.3, -0.4 - Math.sin(ph * 3) * 0.4); arm(R, -1.6 + Math.sin(ph * 3) * 0.6, -0.3, 0.4 + Math.sin(ph * 3) * 0.4);
+      break;
+    }
+    case 'dance': {
+      const b = ph * 5;
+      p.body.position.y = Math.abs(Math.sin(b)) * 0.08; p.body.rotation.y = Math.sin(ph * 1.5) * 0.5;
+      if (Math.floor(p.phase) % 2) { arm(L, -2.6 + Math.sin(b) * 0.4, -0.3); arm(R, -2.6 - Math.sin(b) * 0.4, -0.3); }
+      else { arm(L, -0.6, -1.4 + Math.sin(b) * 0.3); arm(R, -2.8 + Math.sin(b) * 0.35, -0.2); }
+      p.head.rotation.x = Math.sin(b) * 0.12;
+      break;
+    }
+    case 'dj': arm(L, -0.8, -0.8); arm(R, Math.sin(ph * 0.4) > 0.8 ? -2.9 : -0.8 + Math.sin(ph * 3) * 0.15, -0.6); p.head.rotation.x = Math.sin(ph * 8) * 0.15; break;
+    case 'smoke': {
+      const puff = Math.sin(ph * 0.6) > 0.75;
+      arm(R, puff ? -0.6 : -0.25, puff ? -2.3 : -1.2); arm(L, 0, -0.1);
+      if (!reduceMotion && Math.random() < dt * 2.5) emitPuff(p);
+      break;
+    }
+    case 'underlift': arm(L, -2.9, -0.2); arm(R, -2.9 + Math.sin(ph * 6) * 0.1, -0.2); p.head.rotation.x = -0.5; break;
+    case 'wrench': arm(L, -1.1, -0.4); arm(R, -1.1 + Math.sin(ph * 12) * 0.15, -0.4); break;
+    case 'engine': p.body.rotation.x = 0.45; arm(L, -1.0, -0.3); arm(R, -1.0 + Math.sin(ph * 5) * 0.12, -0.3); break;
+    case 'polish': arm(R, -1.2 + Math.sin(ph * 3) * 0.2, -0.3, Math.cos(ph * 3) * 0.3); arm(L, 0, -0.2); break;
+    case 'grind':
+      arm(L, -1.0, -0.6); arm(R, -1.0 + Math.sin(ph * 20) * 0.03, -0.6);
+      if (!reduceMotion) for (let k = 0; k < 3; k++) { const sp = sparks.data.find(d => d.life <= 0); if (sp) { sp.p.copy(s.sparks); sp.v.set((Math.random() - 0.5) * 2, Math.random() * 2, 1 + Math.random() * 1.5); sp.life = 0.4 + Math.random() * 0.4; } }
+      break;
+  }
+}
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.1), t = reduceMotion ? 0 : clock.elapsedTime;
+  if (!reduceMotion) {
+    const pos = waterGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) pos.array[i * 3 + 1] = Math.sin(waterBase[i * 3] * 1.4 + t * 1.6) * 0.03 + Math.cos(waterBase[i * 3 + 2] * 2.1 + t * 1.1) * 0.025;
+    pos.needsUpdate = true; waterGeo.computeVertexNormals();
+    if (pingBall) pingBall.position.set(Math.sin(t * 2) * 1.2, 0.9 + Math.abs(Math.cos(t * 4)) * 0.35, Math.sin(t * 1.3) * 0.3);
+    discoBall.rotation.y += dt * 0.8;
+    clubLights.forEach((l, i) => l.target.position.set(20 + Math.sin(t * 0.9 + i * 2) * 2.5, 0, -8.5 + Math.cos(t * 0.7 + i) * 2));
+    const beat = Math.floor(t * 2.2);
+    for (const d of danceTiles) d.m.emissive.setHSL(((d.i * 0.13 + beat * 0.21) % 1), 1, (d.i + beat) % 3 ? 0.5 : 0.15);
+  }
+  for (const p of npcs) {
+    updateJob(p, performance.now());
+    if (p.walking) walk(p, dt, t);
+    else {
+      animateNpc(p, t, dt);
+      if (!reduceMotion && !p.spot.desk && (p.timer -= dt) <= 0) leave(p);
+    }
+  }
+  for (const f of puffs) if (f.life > 0) {
+    f.life -= dt * 0.35; f.sp.position.addScaledVector(f.drift, dt);
+    f.sp.scale.setScalar(0.15 + (1 - f.life) * 0.7); f.sp.material.opacity = Math.max(0, f.life) * 0.45;
+  }
+  const sp = sparks.pts.geometry.attributes.position;
+  sparks.data.forEach((d, i) => {
+    if (d.life > 0) { d.life -= dt; d.v.y -= 9 * dt; d.p.addScaledVector(d.v, dt); if (d.p.y < 0.02) { d.p.y = 0.02; d.v.multiplyScalar(0.3); } }
+    sp.setXYZ(i, d.p.x, d.life > 0 ? d.p.y : -9, d.p.z);
+  });
+  sp.needsUpdate = true;
+  for (const a of actors.values()) {
+    const s = a.w.state, ph = t + a.phase, [L, R] = a.arms;
+    a.g.scale.setScalar(THREE.MathUtils.lerp(a.g.scale.x, 1, 1 - Math.exp(-dt * 6)));
+    arm(L, -0.5, -0.9 + (s === 'typing' ? Math.sin(ph * 22) * 0.12 : 0));
+    arm(R, -0.5, -0.9 + (s === 'typing' ? Math.sin(ph * 22 + PI) * 0.12 : 0));
+    a.head.rotation.x = s === 'idle' ? 0.4 : 0;
+    a.head.rotation.y = s === 'reading' ? Math.sin(ph * 1.6) * 0.35 : 0;
+    a.head.rotation.z = s === 'thinking' ? Math.sin(ph * 1.2) * 0.12 : 0;
+    if (s === 'running' && a.desk) a.desk.screenMat.emissiveIntensity = 0.7 + Math.sin(ph * 30) * 0.3;
+    a.gem.rotation.y += dt * (s === 'idle' ? 0.4 : 2) * (reduceMotion ? 0 : 1);
+    a.gem.position.y = 2.0 + Math.sin(ph * 2) * 0.06;
+    a.gemMat.emissiveIntensity = s === 'waiting' ? (Math.sin(ph * 8) > 0 || reduceMotion ? 2.5 : 0.4) : 1.5;
+  }
+  controls.update();
+  composer.render();
+  labels.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight, aspect = w / h;
+  const half = Math.max(25 / aspect, 15); // fits the 56x32 campus in an isometric view
+  renderer.setSize(w, h); composer.setSize(w, h); labels.setSize(w, h);
+  Object.assign(camera, { left: -half * aspect, right: half * aspect, top: half, bottom: -half });
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- hover tooltip ----------
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), tip = document.getElementById('tip');
+renderer.domElement.addEventListener('pointermove', e => {
+  const rect = renderer.domElement.getBoundingClientRect();
+  ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects(hitboxes.filter(h => h.parent?.parent?.visible), false)[0];
+  if (!hit) { tip.style.display = 'none'; renderer.domElement.style.cursor = ''; return; }
+  const { title, sub } = hit.object.userData;
+  tip.replaceChildren(Object.assign(document.createElement('b'), { textContent: title }), document.createTextNode(sub || ''));
+  tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX - rect.left + 14, rect.width - 250) + 'px';
+  tip.style.top = (e.clientY - rect.top + 14) + 'px';
+  renderer.domElement.style.cursor = 'pointer';
+});
+renderer.domElement.addEventListener('pointerleave', () => { tip.style.display = 'none'; });
+
+// ---------- text panel (same data, readable by screen readers) ----------
+function renderList() {
+  const now = Date.now();
+  const staffRows = npcs.filter(p => isBusy(jobs.get(p.key), now) || (p.spot.desk && !p.walking) || (p.walking && p.dest.desk)).map(p => {
+    const waiting = jobs.get(p.key)?.s === 'wait';
+    return { label: waiting ? 'Waiting' : 'Working', color: waiting ? STATE.running.color : STATE.typing.color, name: p.name, sub: p.walking ? 'on the way to the desk' : waiting ? ACTIVITY.waitreply : ACTIVITY.work };
+  });
+  const claudeRows = workers.map(w => { const st = STATE[w.state] || STATE.working; return { label: st.label, color: st.color, name: (w.parent ? '↳ ' : '') + w.name, sub: [w.parent ? w.role : w.project, w.tool, w.text].filter(Boolean).join(' · ') }; });
+  const rows = [...staffRows, ...claudeRows];
+  document.getElementById('list').replaceChildren(...(rows.length ? rows.map(r => {
+    const li = document.createElement('li');
+    const s = document.createElement('span'); s.className = 'state'; s.style.color = r.color; s.textContent = r.label;
+    const n = document.createElement('span'); n.textContent = r.name;
+    const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = r.sub;
+    li.append(s, n, sub); return li;
+  }) : [Object.assign(document.createElement('li'), { className: 'empty', textContent: 'Nobody at a desk. Send the bot a command to see someone get to work.' })]));
+}
+setInterval(() => {
+  const counts = {};
+  for (const p of npcs) if (p.g.visible) { const k = p.walking ? 'Walking' : ROOM_NAME[p.spot.room]; counts[k] = (counts[k] || 0) + 1; }
+  document.getElementById('rooms').replaceChildren(...Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => {
+    const li = document.createElement('li'); li.append(Object.assign(document.createElement('span'), { textContent: k }), Object.assign(document.createElement('span'), { textContent: v })); return li;
+  }));
+  renderList();
+}, 1000);
+
+const botStatus = document.getElementById('botStatus');
+const bot = new EventSource(`https://ntfy.sh/${TOPIC}/sse?since=15m`); // since: replay recent events so a job in progress shows up on page load
+bot.onopen = () => { botStatus.textContent = 'Live · connected to Bot Omset'; };
+bot.onerror = () => { botStatus.textContent = 'Reconnecting to Bot Omset…'; };
+bot.onmessage = e => {
+  // ntfy topics are public, so anything here may come from anyone: accept only the expected shape
+  let msg, ev;
+  try { msg = JSON.parse(e.data); ev = JSON.parse(msg.message); } catch { return; }
+  if (msg.event !== 'message' || typeof ev?.task !== 'string' || typeof ev?.s !== 'string') return;
+  jobState(jobs, { task: ev.task, s: ev.s, t: msg.time * 1000 });
+  botStatus.textContent = `Live · last bot activity ${new Date(msg.time * 1000).toLocaleTimeString()}`;
+};
+if (['127.0.0.1', 'localhost'].includes(location.hostname)) {
+  const es = new EventSource('/events');
+  es.onmessage = e => {
+    workers = JSON.parse(e.data);
+    document.getElementById('status').textContent = `${workers.length} Claude Code session(s) on this computer`;
+    sync();
+  };
+}
+tick();
+</script>
+</body>
+</html>
