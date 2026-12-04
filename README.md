@@ -7,12 +7,12 @@ Arahkan kursor ke seorang karyawan untuk melihat namanya dan tugasnya.
 ## Cara kerja
 
 ```
-Telegram -> Bot (Google Apps Script) -> ntfy.sh (topik di bot.js) -> halaman ini di browser
+Telegram -> Bot (Google Apps Script) -> Firebase Realtime Database (kantor/) -> halaman ini di browser
 ```
 
-Bot mengirim tiga sinyal ke [ntfy.sh](https://ntfy.sh): `start` saat pesan diterima, `wait` saat bot bertanya balik, dan `done` saat selesai. Yang dikirim hanya nama tugas, misalnya `/omset`. Angka omset, nama cabang, dan isi pesan tidak pernah dikirim.
+Bot menulis status setiap tugas ke `kantor/<tugas>` di Firebase: `start` saat pesan diterima, `wait` saat bot bertanya balik, dan `done` saat selesai. Halaman mendengarkan perubahan itu secara langsung. Yang dikirim hanya nama tugas, misalnya `/omset`. Angka omset, nama cabang, dan isi pesan tidak pernah dikirim.
 
-Topik ntfy bersifat publik. Siapa pun yang tahu namanya bisa melihat kapan sebuah perintah dipakai, dan bisa mengirim sinyal palsu yang membuat karyawan bergerak. Sinyal palsu tidak bisa menyentuh bot atau datanya.
+Cabang `kantor/` di database bisa dibaca dan ditulis siapa saja (aturan keamanan hanya menerima nama tugas dan status, bagian lain database tertutup). Siapa pun bisa melihat kapan sebuah perintah dipakai, dan bisa menulis status palsu yang membuat karyawan bergerak. Status palsu tidak bisa menyentuh bot atau datanya.
 
 ## Menyambungkan bot
 
@@ -20,9 +20,9 @@ Di editor Apps Script bot, buka **Setelan proyek → Properti skrip**, lalu tamb
 
 | Properti | Nilai |
 |---|---|
-| `OFFICE_TOPIC` | nilai `TOPIC` di [`bot.js`](bot.js) |
+| `OFFICE_DB` | nilai `DB` di [`bot.js`](bot.js) |
 
-Tanpa properti ini bot tidak mengirim apa pun ke kantor.
+Tanpa properti ini bot tidak mengirim apa pun ke kantor. Untuk memeriksa, jalankan fungsi `cekKantor` di editor: log harus menampilkan `start 200, done 200`.
 
 ## Daftar karyawan
 

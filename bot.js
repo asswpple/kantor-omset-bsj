@@ -1,7 +1,7 @@
 // Bot Omset staff: one employee per bot task. Used by the page, and by server.mjs --selftest.
 
-// ntfy.sh topic the bot pushes to (OFFICE_TOPIC in Apps Script). Public by design: the page needs it to listen.
-export const TOPIC = 'bsj-kantor-dd2fa00a0a27d051ea2f263e';
+// Firebase Realtime Database the bot writes to (OFFICE_DB in Apps Script). Public by design: the page reads kantor/ from it.
+export const DB = 'https://kantor-omset-bsj-default-rtdb.firebaseio.com';
 
 // [task key, name, gender, job]
 export const STAFF = [

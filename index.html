@@ -69,7 +69,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { STAFF, TOPIC, jobState, isBusy } from './bot.js';
+import { STAFF, DB, jobState, isBusy } from './bot.js';
 
 // ---------- palette ----------
 const STATE = {
@@ -620,9 +620,12 @@ function leave(p) {
 }
 const MIN_WORK_MS = 4000; // even an instant command shows its employee working for a moment
 function updateJob(p, now) {
-  const busy = isBusy(jobs.get(p.key), Date.now());
+  const job = jobs.get(p.key), busy = isBusy(job, Date.now());
+  // a job we have not shown yet still gets a visit to the desk, even when its start signal was missed and it is already done
+  const fresh = job && job.t > (p.seenT || 0) && Date.now() - job.t < 60_000;
+  if (job) p.seenT = Math.max(p.seenT || 0, job.t);
   const atDesk = !p.walking && p.spot.desk, toDesk = p.walking && p.dest.desk;
-  if (busy && !atDesk && !toDesk) {
+  if ((busy || fresh) && !atDesk && !toDesk) {
     const door = nodePos('ST'), d = desks.filter(d => !d.actor && !d.spot.taken).sort((a, b) => a.spot.approach.distanceTo(door) - b.spot.approach.distanceTo(door))[0]; // nearest the studio door: work starts sooner
     if (d) goTo(p, d.spot);
   }
@@ -866,17 +869,22 @@ setInterval(() => {
 }, 1000);
 
 const botStatus = document.getElementById('botStatus');
-const bot = new EventSource(`https://ntfy.sh/${TOPIC}/sse?since=15m`); // since: replay recent events so a job in progress shows up on page load
+// Firebase streams kantor/ over server-sent events: one 'put' with everything, then one per change
+const bot = new EventSource(`${DB}/kantor.json`);
 bot.onopen = () => { botStatus.textContent = 'Live · connected to Bot Omset'; };
 bot.onerror = () => { botStatus.textContent = 'Reconnecting to Bot Omset…'; };
-bot.onmessage = e => {
-  // ntfy topics are public, so anything here may come from anyone: accept only the expected shape
-  let msg, ev;
-  try { msg = JSON.parse(e.data); ev = JSON.parse(msg.message); } catch { return; }
-  if (msg.event !== 'message' || typeof ev?.task !== 'string' || typeof ev?.s !== 'string') return;
-  jobState(jobs, { task: ev.task, s: ev.s, t: msg.time * 1000 });
-  botStatus.textContent = `Live · last bot activity ${new Date(msg.time * 1000).toLocaleTimeString()}`;
+const take = (key, v) => {
+  // the database is world-writable under kantor/, so accept only the expected shape
+  if (typeof key !== 'string' || typeof v?.s !== 'string' || typeof v?.t !== 'number') return;
+  jobState(jobs, { task: key, s: v.s, t: v.t });
+  botStatus.textContent = `Live · last bot activity ${new Date(Math.max(...[...jobs.values()].map(j => j.t))).toLocaleTimeString()}`;
 };
+for (const type of ['put', 'patch']) bot.addEventListener(type, e => {
+  let msg; try { msg = JSON.parse(e.data); } catch { return; }
+  const parts = (msg?.path || '').split('/').filter(Boolean);
+  if (parts.length === 0) Object.entries(msg.data || {}).forEach(([k, v]) => take(k, v));
+  else if (parts.length === 1) take(parts[0], msg.data);
+});
 if (['127.0.0.1', 'localhost'].includes(location.hostname)) {
   const es = new EventSource('/events');
   es.onmessage = e => {
